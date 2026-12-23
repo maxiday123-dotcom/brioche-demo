@@ -1491,6 +1491,11 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
       /* Botón de reinicio del modo demo. */
       .x-demo-reset { background: none; border: 0; padding: 0; min-height: var(--tap); font: var(--type-small); color: var(--text-secondary); text-decoration: underline; cursor: pointer; }
 
+/* Seguimiento: 4 pasos y estados que pone el panel. */
+.x-bar.x-bar--4 { grid-template-columns: repeat(4, 1fr); }
+.x-tag--listo { background: var(--x-yellow); border-color: transparent; color: #111111; }
+.x-tag--en_camino { background: #1d4ed8; border-color: transparent; color: #ffffff; }
+
     </style>
     <script>
 /* ======================================================================
@@ -1770,6 +1775,26 @@ const CONFIG = {
         clear() { try { Object.keys(localStorage).forEach((k) => { if (k.indexOf((CONFIG.storageKey || "store") + ":") === 0) localStorage.removeItem(k); }); } catch (e) { /* nada */ } }
       };
 
+      /* Ajustes del panel (admin) en modo demo: localStorage "<storageKey>:overrides".
+         { products: { <id>: { active: bool, prices: { <unidad>: n }, stock: n | null } } }
+         stock: n = piezas disponibles · null = sin control de stock. */
+      HP.applyOverrides = function (products) {
+        const ov = HP.DEMO ? HP.ls.get("overrides", {}) : {}, po = (ov && ov.products) || {};
+        return (products || []).map((p) => {
+          const o = po[p.id];
+          if (!HP.isObj(o)) return p;
+          const q = JSON.parse(JSON.stringify(p));
+          if (typeof o.active === "boolean") q.active = o.active;
+          const pr = HP.isObj(o.prices) ? o.prices : {};
+          const okN = (v) => typeof v === "number" && isFinite(v) && v >= 0;
+          if (Array.isArray(q.units) && q.units.length) q.units.forEach((u) => { if (okN(pr[u.id])) u.price = pr[u.id]; });
+          else if (okN(pr.unidad)) q.price = pr.unidad;
+          if (o.stock === null) delete q.stock;
+          else if (okN(o.stock)) q.stock = Math.floor(o.stock);
+          return q;
+        });
+      };
+
       /* Base de la página: lo que sale de CONFIG (y lo que Supabase puede pisar). */
       HP.BASE = {
         theme: CONFIG.theme || {},
@@ -1777,7 +1802,7 @@ const CONFIG = {
         texts: CONFIG.texts || {},
         sections: CONFIG.sections || [],
         categories: CONFIG.categories || [],
-        products: CONFIG.products || [],
+        products: HP.applyOverrides(CONFIG.products || []),
         choices: CONFIG.choices || [],
         addons: CONFIG.addons || [],
         insumos: CONFIG.insumos || [],
@@ -2224,14 +2249,14 @@ const CONFIG = {
       /* ================================================================
          SEGUIMIENTO — estado del pedido con la RPC pública order_status.
          ================================================================ */
-      HP.ST_LABEL = { nuevo: "Nuevo", preparando: "Preparando", entregado: "Entregado", cancelado: "Cancelado" };
-      HP.normStatus = (s) => { s = String(s || "nuevo").toLowerCase(); return s === "confirmado" ? "preparando" : HP.ST_LABEL[s] ? s : "nuevo"; };
+      HP.ST_LABEL = { nuevo: "Nuevo", preparando: "Preparando", listo: "Listo", en_camino: "En camino", entregado: "Entregado", cancelado: "Cancelado" };
+      HP.normStatus = (s) => { s = String(s || "nuevo").toLowerCase().replace(/[\s-]+/g, "_"); return s === "confirmado" ? "preparando" : HP.ST_LABEL[s] ? s : "nuevo"; };
       HP.statusHtml = function (st) {
         st = HP.normStatus(st);
-        const step = { nuevo: 0, preparando: 1, entregado: 2 }[st];
-        const bar = ["Nuevo", "Preparando", "Entregado"].map((l, i) => '<li class="' + (st !== "cancelado" && i <= step ? "is-on" : "") + '">' + l + "</li>").join("");
+        const step = { nuevo: 0, preparando: 1, listo: 2, en_camino: 2, entregado: 3 }[st];
+        const bar = ["Nuevo", "Preparando", st === "en_camino" ? "En camino" : "Listo", "Entregado"].map((l, i) => '<li class="' + (st !== "cancelado" && i <= step ? "is-on" : "") + '">' + l + "</li>").join("");
         return '<p class="x-track__row">Estado de tu pedido: <span class="x-tag x-tag--' + st + '">' + HP.ST_LABEL[st] + "</span></p>" +
-          '<ol class="x-bar' + (st === "cancelado" ? " is-cancel" : "") + '" aria-hidden="true">' + bar + "</ol>";
+          '<ol class="x-bar x-bar--4' + (st === "cancelado" ? " is-cancel" : "") + '" aria-hidden="true">' + bar + "</ol>";
       };
       // Devuelve el estado (texto) o null si no existe / falla la RPC.
       // Devuelve el estado (texto) o null si no existe / falla la RPC.
@@ -2670,7 +2695,9 @@ const CONFIG = {
         place(items, customer, total, extra) {
           const list = HP.demo.orders();
           const id = list.reduce((m, o) => Math.max(m, Number(o.id) || 0), 100) + 1;
-          list.push({ id, phone4: customer.phone.replace(/\D/g, "").slice(-4), name: customer.name, items, total, extra: extra || {}, created: Date.now(), status: null });
+          extra = extra || {};
+          list.push({ id, phone4: customer.phone.replace(/\D/g, "").slice(-4), name: customer.name, phone: customer.phone,
+            address: customer.address, street: extra.street || "", notes: customer.notes || "", items, total, extra, created: Date.now(), status: null });
           HP.ls.set("orders", list);
           // Descuenta el stock del pedido y lo guarda.
           const rem = HP.remaining();
@@ -2678,6 +2705,7 @@ const CONFIG = {
           HP.ls.set("stock", HP.stock);
           return id;
         },
+        // El estado que puso el panel (o.status) manda; sin eso avanza solo para la demo.
         status(id, p4) {
           const o = HP.demo.orders().find((x) => String(x.id) === String(id) && x.phone4 === String(p4));
           if (!o) return null;
@@ -2691,6 +2719,21 @@ const CONFIG = {
           HP.stockLoaded = true;
         }
       };
+
+      if (HP.DEMO) window.addEventListener("storage", (ev) => {
+        const pre = (CONFIG.storageKey || "store") + ":";
+        if (ev.key === pre + "overrides" || ev.key === pre + "stock") {
+          HP.BASE.products = HP.applyOverrides(CONFIG.products || []);
+          HP.demoStock = {};
+          HP.site = HP.normalize(HP.BASE);
+          HP.demo.loadStock();
+          HP.render();
+        }
+        if (ev.key === pre + "orders" && HP.lk.id && HP.lk.p4 && HP.lk.html && /x-track__row/.test(HP.lk.html)) {
+          const s = HP.demo.status(HP.lk.id, HP.lk.p4);
+          if (s) { HP.lk.html = '<p class="x-empty">Pedido #' + HP.esc(HP.lk.id) + "</p>" + HP.statusHtml(s); const o = HP.$("lk-out"); if (o) o.innerHTML = HP.lk.html; }
+        }
+      });
 
       HP.submitOrder = function (form) {
         const num = HP.waNumber();
@@ -2730,7 +2773,8 @@ const CONFIG = {
           const cs = HP.choicesFor(L.p), sel = HP.addSel[key] || {};
           const picks = (HP.pick[key] || []).slice(0, q).map((s) => cs.map((c) => (s || {})[c.id]).filter(Boolean).join(" / ")).filter(Boolean);
           const adds = HP.addonsFor(L.p).filter((a) => sel[a.id]).map((a) => a.name);
-          return { id: L.p.id, unit: L.u.id, qty: q, pieces: q * L.u.factor, name: HP.lineLabel(L), price: t, picks, addons: adds, encargo: !!L.p.encargo,
+          const addonsDet = HP.addonsFor(L.p).filter((a) => sel[a.id]).map((a) => ({ id: a.id, name: a.name, price: HP.hasNum(a.price) ? a.price : null, per: a.per === "line" ? "line" : "unit" }));
+          return { id: L.p.id, unit: L.u.id, unitLabel: L.u.label, unitPrice: L.u.price, factor: L.u.factor, qty: q, pieces: q * L.u.factor, name: HP.lineLabel(L), price: t, picks, addons: adds, addonsDet, encargo: !!L.p.encargo,
             snacks: picks.concat(adds) /* compatibilidad con place_order */ };
         });
         const encLine = isEnc ? HP.dateLong(encDate) + (encTime ? " · " + encTime + " hs" : "") : "";
@@ -2766,7 +2810,12 @@ const CONFIG = {
 
         // DEMO: el pedido queda en este navegador y se abre WhatsApp con su número.
         if (HP.DEMO) {
-          const id = HP.demo.place(items, customer, state.allPriced ? state.total : null, { encargo: encLine, ship: state.ship.label });
+          const id = HP.demo.place(items, customer, state.allPriced ? state.total : null, {
+            encargo: encLine, encargoDate: encDate, encargoTime: encTime, ship: state.ship.label, shipKind: state.ship.kind,
+            mode: HP.dlv.mode === "retiro" ? "retiro" : "envio", shipFee: state.fee, subtotal: state.sum, pay: "mercadopago", closed,
+            street: HP.dlv.mode === "retiro" ? "" : [f.address ? f.address.value.trim() : "", f.indic ? f.indic.value.trim() : ""].filter(Boolean).join(" · "),
+            map: HP.dlv.mode !== "retiro" && HP.dlv.conf ? "https://www.google.com/maps?q=" + HP.dlv.conf.lat.toFixed(6) + "," + HP.dlv.conf.lng.toFixed(6) : ""
+          });
           const url = num ? buildUrl(id) : "";
           clearCart();
           HP.track = { id, phone4: p4, status: "nuevo" };

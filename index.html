@@ -1777,13 +1777,18 @@ const CONFIG = {
 
       /* Ajustes del panel (admin) en modo demo: localStorage "<storageKey>:overrides".
          { products: { <id>: { active: bool, prices: { <unidad>: n }, stock: n | null } } }
-         stock: n = piezas disponibles · null = sin control de stock. */
+         stock: n = piezas disponibles · null = sin control de stock.
+         Fotos propias: "<storageKey>:photo:<id>" = data URL; reemplaza la foto del producto.
+         (En la versión real la foto va a Supabase Storage y su URL a site_config.) */
+      HP.customPhoto = (id) => { const v = HP.DEMO ? HP.ls.get("photo:" + id, "") : ""; return typeof v === "string" && /^data:image\//.test(v) ? v : ""; };
       HP.applyOverrides = function (products) {
         const ov = HP.DEMO ? HP.ls.get("overrides", {}) : {}, po = (ov && ov.products) || {};
         return (products || []).map((p) => {
-          const o = po[p.id];
-          if (!HP.isObj(o)) return p;
+          const o = po[p.id], ph = HP.customPhoto(p.id);
+          if (!HP.isObj(o) && !ph) return p;
           const q = JSON.parse(JSON.stringify(p));
+          if (ph) q.images = [ph];
+          if (!HP.isObj(o)) return q;
           if (typeof o.active === "boolean") q.active = o.active;
           const pr = HP.isObj(o.prices) ? o.prices : {};
           const okN = (v) => typeof v === "number" && isFinite(v) && v >= 0;
@@ -2722,14 +2727,14 @@ const CONFIG = {
 
       if (HP.DEMO) window.addEventListener("storage", (ev) => {
         const pre = (CONFIG.storageKey || "store") + ":";
-        if (ev.key === pre + "overrides" || ev.key === pre + "stock") {
+        if (ev.key === null || ev.key === pre + "overrides" || ev.key === pre + "stock" || ev.key.indexOf(pre + "photo:") === 0) {
           HP.BASE.products = HP.applyOverrides(CONFIG.products || []);
           HP.demoStock = {};
           HP.site = HP.normalize(HP.BASE);
           HP.demo.loadStock();
           HP.render();
         }
-        if (ev.key === pre + "orders" && HP.lk.id && HP.lk.p4 && HP.lk.html && /x-track__row/.test(HP.lk.html)) {
+        if (ev.key && ev.key === pre + "orders" && HP.lk.id && HP.lk.p4 && HP.lk.html && /x-track__row/.test(HP.lk.html)) {
           const s = HP.demo.status(HP.lk.id, HP.lk.p4);
           if (s) { HP.lk.html = '<p class="x-empty">Pedido #' + HP.esc(HP.lk.id) + "</p>" + HP.statusHtml(s); const o = HP.$("lk-out"); if (o) o.innerHTML = HP.lk.html; }
         }

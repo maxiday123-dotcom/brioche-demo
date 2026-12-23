@@ -175,6 +175,17 @@ a { color: var(--a-accent2); }
 .a-prod.is-off .a-prod__img, .a-prod.is-off h3 { opacity: 0.55; }
 .a-prod h3 .a-tag { margin-left: 6px; vertical-align: 2px; opacity: 1; }
 
+/* Foto del producto (arriba de los precios; se guarda aparte con «Usar esta foto») */
+.a-photo { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--a-line-soft); }
+.a-photo__head { font-size: 14px; color: var(--a-muted); }
+.a-photo__head b { color: var(--a-text); font-weight: 600; }
+.a-photo .a-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.a-photo .a-btn { padding: 0 8px; font-size: 15px; white-space: nowrap; }
+.a-photo__pick { cursor: pointer; }
+.a-photo input[type="file"]:focus-visible + .a-photo__pick { outline: 2px solid var(--a-accent2); outline-offset: 2px; }
+.a-photo--pend { padding: 10px; border: 1px dashed var(--a-accent); border-radius: 12px; background: color-mix(in srgb, var(--a-accent) 10%, var(--a-surface)); }
+.a-photo__preview { display: block; width: 100%; max-height: 260px; object-fit: contain; border-radius: 10px; background: color-mix(in srgb, var(--a-text) 6%, #fff); }
+
     </style>
     <script>window.ADMIN_STORE_URL = "../"; window.ADMIN_ASSET_BASE = "";</script>
     <script>
@@ -578,6 +589,24 @@ const CONFIG = {
       ls.set("stock", st);
       return Promise.resolve();
     },
+    // Fotos propias: una clave por producto, "<pre>photo:<id>" = data URL (JSON). Reiniciar demo las borra (ls.clear).
+    photos() {
+      const out = {};
+      PRODS.forEach((p) => { const v = ls.get("photo:" + p.id, ""); if (typeof v === "string" && /^data:image\//.test(v)) out[p.id] = v; });
+      return Promise.resolve(out);
+    },
+    savePhoto(id, dataUrl) {
+      try {
+        if (dataUrl === null) localStorage.removeItem(PRE + "photo:" + id);
+        else localStorage.setItem(PRE + "photo:" + id, JSON.stringify(dataUrl));
+        return Promise.resolve();
+      } catch (e) {
+        const full = e && (e.name === "QuotaExceededError" || e.name === "NS_ERROR_DOM_QUOTA_REACHED" || e.code === 22 || e.code === 1014);
+        return Promise.reject(new Error(full
+          ? "No hay más lugar en este navegador para guardar fotos. Volvé alguna a la original o probá con una más chica."
+          : "Este navegador no deja guardar la foto (¿modo privado?)."));
+      }
+    },
     reset() { ls.clear(); return Promise.resolve(); }
   };
 
@@ -624,6 +653,35 @@ const CONFIG = {
       }).then(() => (patch && typeof patch.stock === "number"
         ? Supa.sb.from("insumos").upsert({ id: "stk:" + id, name: (prodOf(id) || {}).name || id, qty: patch.stock }, { onConflict: "id" }) : null));
     },
+    // Fotos: en la versión real van a Supabase Storage (bucket público "fotos", carpeta productos/)
+    // y la URL pública queda en site_config.data.products[].images[0]. Sin probar.
+    photos() {
+      return Supa.site().then((d) => {
+        const out = {};
+        (Array.isArray(d.products) ? d.products : []).forEach((p) => {
+          const src = (p.images || [])[0], orig = ((prodOf(p.id) || {}).images || [])[0];
+          if (src && src !== orig && /^https?:/.test(src)) out[p.id] = src;
+        });
+        return out;
+      });
+    },
+    savePhoto(id, dataUrl) {
+      const setImg = (url) => Supa.site().then((d) => {
+        const list = Array.isArray(d.products) ? d.products : JSON.parse(JSON.stringify(PRODS));
+        const p = list.find((x) => x.id === id);
+        if (p) p.images = url ? [url] : ((prodOf(id) || {}).images || []).slice();
+        d.products = list;
+        return Supa.sb.from("site_config").upsert({ id: 1, data: d, updated_at: new Date().toISOString() });
+      });
+      if (dataUrl === null) return setImg("");
+      return fetch(dataUrl).then((r) => r.blob()).then((blob) => {
+        const ext = blob.type === "image/webp" ? "webp" : "jpg", path = "productos/" + id + "-" + Date.now() + "." + ext;
+        return Supa.sb.storage.from("fotos").upload(path, blob, { contentType: blob.type, upsert: true }).then((r) => {
+          if (r.error) throw r.error;
+          return setImg(Supa.sb.storage.from("fotos").getPublicUrl(path).data.publicUrl);
+        });
+      });
+    },
     reset: () => Promise.resolve()
   };
   const DATA = DEMO ? Demo : Supa;
@@ -631,7 +689,7 @@ const CONFIG = {
   /* ======================================================================
      ESTADO DE LA PANTALLA
      ====================================================================== */
-  const A = { tab: "pedidos", orders: [], ov: {}, stock: null, filter: "hoy", stFilter: "", encDay: "", unseen: [], seen: null };
+  const A = { tab: "pedidos", orders: [], ov: {}, stock: null, photos: {}, pending: {}, filter: "hoy", stFilter: "", encDay: "", unseen: [], seen: null };
   A.seen = new Set((DEMO ? ls.get("admin-seen", null) : null) || []);
   A.seenInit = DEMO ? ls.get("admin-seen", null) !== null : false;
   const saveSeen = () => { if (DEMO) ls.set("admin-seen", Array.from(A.seen)); };
@@ -703,9 +761,9 @@ const CONFIG = {
      CARGA Y AVISOS
      ====================================================================== */
   function refresh(quiet) {
-    return Promise.all([DATA.orders(), DATA.overrides(), DATA.stock()]).then(([orders, ov, stock]) => {
+    return Promise.all([DATA.orders(), DATA.overrides(), DATA.stock(), DATA.photos().catch(() => A.photos)]).then(([orders, ov, stock, photos]) => {
       orders.sort((a, b) => b.created - a.created || b.id - a.id);
-      A.orders = orders; A.ov = ov || {}; A.stock = stock;
+      A.orders = orders; A.ov = ov || {}; A.stock = stock; A.photos = photos || {};
       if (!A.seenInit) { orders.forEach((o) => A.seen.add(String(o.id))); A.seenInit = true; saveSeen(); }
       const fresh = orders.filter((o) => !A.seen.has(String(o.id)) && o.status !== "cancelado");
       const newly = fresh.filter((o) => A.unseen.indexOf(String(o.id)) < 0);
@@ -807,6 +865,55 @@ const CONFIG = {
     return list;
   }
 
+  /* ---------- Foto del producto ---------- */
+  const kbOf = (dataUrl) => Math.round((String(dataUrl).length - String(dataUrl).indexOf(",") - 1) * 0.75 / 1024);
+  function photoHtml(p, custom, pend) {
+    const id = esc(p.id), fid = "a-f-" + id;
+    // Sin "capture": en el celu deja elegir entre cámara y galería.
+    const pick = '<input class="a-sr" id="' + fid + '" type="file" accept="image/*" data-a="photo" data-id="' + id + '" />' +
+      '<label class="a-btn a-photo__pick" for="' + fid + '">📷 ' + (custom || pend ? "Elegir otra" : "Cambiar foto") + "</label>";
+    const head = (txt) => '<p class="a-photo__head"><b>Foto</b> · ' + txt + "</p>";
+    if (pend && pend.busy) return '<div class="a-photo" aria-live="polite">' + head("achicando la foto…") + "</div>";
+    if (pend) return '<div class="a-photo a-photo--pend" aria-live="polite">' + head("vista previa, todavía no se guardó") +
+      '<img class="a-photo__preview" src="' + esc(pend.url) + '" alt="Vista previa de la foto nueva de ' + esc(p.name) + '" />' +
+      '<p class="a-note">Achicada a ' + pend.w + "×" + pend.h + " px · " + pend.kb + " KB</p>" +
+      '<div class="a-row"><button type="button" class="a-btn a-btn--main" data-a="photosave" data-id="' + id + '">Usar esta foto</button>' +
+      '<button type="button" class="a-btn" data-a="photocancel" data-id="' + id + '">Cancelar</button>' + pick + "</div></div>";
+    return '<div class="a-photo">' + head(custom ? "propia" + (/^data:/.test(custom) ? " (" + kbOf(custom) + " KB)" : "") : (p.images || []).length ? "la original" : "sin foto, se ve " + esc(p.emoji || "🥖")) +
+      '<div class="a-row">' + pick + (custom ? '<button type="button" class="a-btn" data-a="photorevert" data-id="' + id + '">Volver a la original</button>' : "") + "</div></div>";
+  }
+  // Achica en el navegador: lado largo ≤ 900 px, WebP (o JPEG si no hay WebP) ~0,8, apunta a < 150 KB.
+  const PHOTO_MAX = 900, PHOTO_KB = 150;
+  function loadImage(file) {
+    return new Promise((ok, ko) => {
+      const url = URL.createObjectURL(file), im = new Image();
+      im.onload = () => { URL.revokeObjectURL(url); ok(im); };
+      im.onerror = () => { URL.revokeObjectURL(url); ko(new Error("No pudimos leer esa imagen. Probá con una JPG o PNG.")); };
+      im.src = url;
+    });
+  }
+  function compress(file) {
+    if (!file || !/^image\//.test(file.type || "image/")) return Promise.reject(new Error("Elegí un archivo de imagen."));
+    return loadImage(file).then((im) => {
+      const W = im.naturalWidth, H = im.naturalHeight;
+      if (!W || !H) throw new Error("No pudimos leer esa imagen. Probá con una JPG o PNG.");
+      let side = PHOTO_MAX, q = 0.8, out = "", w = 0, h = 0;
+      const cv = document.createElement("canvas"), cx = cv.getContext("2d");
+      for (let i = 0; i < 12; i++) {
+        const k = Math.min(1, side / Math.max(W, H));
+        w = Math.max(1, Math.round(W * k)); h = Math.max(1, Math.round(H * k));
+        cv.width = w; cv.height = h;
+        cx.fillStyle = "#fff"; cx.fillRect(0, 0, w, h); // fondo blanco para PNG con transparencia (JPEG)
+        cx.drawImage(im, 0, 0, w, h);
+        out = cv.toDataURL("image/webp", q);
+        if (!/^data:image\/webp/.test(out)) out = cv.toDataURL("image/jpeg", q);
+        if (kbOf(out) <= PHOTO_KB) break;
+        if (q > 0.55) q -= 0.1; else side = Math.round(side * 0.8);
+      }
+      return { url: out, w, h, kb: kbOf(out) };
+    });
+  }
+
   const VIEWS = {
     pedidos() {
       const list = filtered(), t = today();
@@ -864,13 +971,14 @@ const CONFIG = {
       const cats = C.categories || [];
       const stock = A.stock || {};
       return '<section class="a-card"><h2>Productos</h2><p class="a-note">' + (DEMO
-        ? "Cambiás precio, disponibilidad y stock. Se guarda en este navegador y la tienda lo toma al instante (o al recargar)."
+        ? "Cambiás foto, precio, disponibilidad y stock. Se guarda en este navegador y la tienda lo toma al instante (o al recargar)."
         : "Se publica en Supabase al guardar.") + " Stock en piezas: una docena usa 12. Vacío = sin límite.</p></section>" +
         cats.map((c) => {
           const ps = PRODS.filter((p) => p.category === c.id);
           if (!ps.length) return "";
           return '<h2 class="a-note" style="font-size:15px;font-weight:600;text-transform:uppercase;letter-spacing:.06em">' + esc(c.name) + '</h2><div class="a-prods">' + ps.map((p) => {
-            const o = A.ov[p.id] || {}, img = (p.images || [])[0] ? asset(p.images[0]) : "";
+            const o = A.ov[p.id] || {}, orig = (p.images || [])[0] ? asset(p.images[0]) : "";
+            const custom = A.photos[p.id] || "", pend = A.pending[p.id], img = (pend && pend.url) || custom || orig;
             const active = typeof o.active === "boolean" ? o.active : p.active !== false;
             const k = "stk:" + p.id, hasSt = Object.prototype.hasOwnProperty.call(stock, k);
             const stVal = o.stock === null ? "" : hasSt ? stock[k] : typeof o.stock === "number" ? o.stock : typeof p.stock === "number" ? p.stock : "";
@@ -879,7 +987,7 @@ const CONFIG = {
               (img ? '<img class="a-prod__img" src="' + esc(img) + '" alt="" />' : '<span class="a-prod__img" aria-hidden="true">' + esc(p.emoji || "🥖") + "</span>") +
               '<div class="a-prod__main"><h3>' + esc(p.name) + "</h3>" + (active ? "" : '<span class="a-tag a-tag--cancelado" style="justify-self:start">Oculto en la tienda</span>') +
               '<label class="a-check"><input type="checkbox" data-k="active"' + (active ? " checked" : "") + " /> Disponible en la tienda</label></div>" +
-              '<div class="a-prod__wide"><div class="a-prices">' + unitsOf(p).map((u) => {
+              '<div class="a-prod__wide">' + photoHtml(p, custom, pend) + '<div class="a-prices">' + unitsOf(p).map((u) => {
                 const cur = o.prices && typeof o.prices[u.id] === "number" ? o.prices[u.id] : u.price;
                 const fid = "a-p-" + p.id + "-" + u.id;
                 return '<div class="a-field"><label for="' + fid + '">Precio ' + esc(u.label.toLowerCase()) + "</label>" +
@@ -910,7 +1018,7 @@ const CONFIG = {
         '<section class="a-card"><h3>💬 Contacto y cobro</h3>' + kv([
           ["WhatsApp", ph(b.whatsapp)], ["Instagram", b.instagram || "—"], ["Alias Mercado Pago", ph(p.alias)],
           ["Titular", p.holder || "—"], ["Link de pago", p.link || "—"], p.cvu ? ["CVU", p.cvu] : null]) + "</section>" +
-        (DEMO ? '<section class="a-card"><h3>Reiniciar demo</h3><p class="a-note">Borra los pedidos, el stock y los cambios de productos guardados en este navegador. La tienda vuelve a cero (el próximo pedido es el #101).</p>' +
+        (DEMO ? '<section class="a-card"><h3>Reiniciar demo</h3><p class="a-note">Borra los pedidos, el stock, los cambios de productos y las fotos propias guardados en este navegador. La tienda vuelve a cero (el próximo pedido es el #101).</p>' +
           '<div class="a-row"><button type="button" class="a-btn a-btn--danger" data-a="reset" id="a-reset">Reiniciar demo</button></div></section>' : "");
     }
   };
@@ -937,12 +1045,25 @@ const CONFIG = {
         .catch((e) => toast("No se pudo cambiar el estado: " + ((e && e.message) || "error"), true));
     }
     else if (a === "saveprod") saveProd(b.dataset.id);
+    else if (a === "photosave") {
+      const id = b.dataset.id, pend = A.pending[id], p = prodOf(id) || {};
+      if (!pend || !pend.url) return;
+      b.disabled = true;
+      DATA.savePhoto(id, pend.url).then(() => { delete A.pending[id]; toast("Foto de " + (p.name || id) + " guardada ✔"); return refresh(); })
+        .catch((e) => { b.disabled = false; toast((e && e.message) || "No se pudo guardar la foto.", true); });
+    }
+    else if (a === "photocancel") { delete A.pending[b.dataset.id]; draw(); }
+    else if (a === "photorevert") {
+      const id = b.dataset.id;
+      DATA.savePhoto(id, null).then(() => { toast("Volvió la foto original ✔"); return refresh(); })
+        .catch((e) => toast((e && e.message) || "No se pudo volver a la original.", true));
+    }
     else if (a === "resetprod") DATA.saveProduct(b.dataset.id, null).then(() => { toast("Producto como en CONFIG ✔"); return refresh(); });
     else if (a === "seeNew") { A.tab = "pedidos"; A.filter = "todos"; A.stFilter = ""; ack(); draw(); window.scrollTo(0, 0); }
     else if (a === "ack") { ack(); draw(); }
     else if (a === "reset") {
       if (!arm(b, "Tocá de nuevo para borrar todo")) return;
-      DATA.reset().then(() => { A.seen = new Set(); A.seenInit = true; saveSeen(); A.unseen = []; toast("Demo reiniciada ✔"); return refresh(); });
+      DATA.reset().then(() => { A.pending = {}; A.seen = new Set(); A.seenInit = true; saveSeen(); A.unseen = []; toast("Demo reiniciada ✔"); return refresh(); });
     }
     else if (a === "logout") { sessionStorage.removeItem(PRE + "admin-ok"); location.reload(); }
   });
@@ -950,6 +1071,13 @@ const CONFIG = {
     const a = ev.target.dataset && ev.target.dataset.a;
     if (a === "stfilter") { A.stFilter = ev.target.value; draw(); }
     if (a === "encday") { A.encDay = ev.target.value; draw(); }
+    if (a === "photo") {
+      const id = ev.target.dataset.id, f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      A.editing = false; A.pending[id] = { busy: true }; draw();
+      compress(f).then((r) => { A.pending[id] = r; draw(); if (r.kb > PHOTO_KB) toast("La foto quedó en " + r.kb + " KB: es grande para la demo, pero podés usarla."); })
+        .catch((e) => { delete A.pending[id]; draw(); toast((e && e.message) || "No pudimos leer esa imagen.", true); });
+    }
   });
   // Mientras se escribe un precio no se redibuja Productos con el sondeo.
   document.addEventListener("focusin", (ev) => { A.editing = !!ev.target.closest("[data-prod]"); });

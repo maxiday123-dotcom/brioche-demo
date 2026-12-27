@@ -1496,6 +1496,11 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
 .x-tag--listo { background: var(--x-yellow); border-color: transparent; color: #111111; }
 .x-tag--en_camino { background: #1d4ed8; border-color: transparent; color: #ffffff; }
 
+/* Marca grande en la portada (sección hero con brandBig: true). */
+.x-hero__brand { display: flex; align-items: center; gap: 16px; }
+.x-hero__logo--big { width: clamp(84px, 14vw, 120px); height: clamp(84px, 14vw, 120px); flex: none; }
+.x-hero__name { margin: 0; font-family: var(--x-marker); font-weight: var(--x-display-weight, 400); font-size: clamp(30px, 5.4vw, 52px); line-height: 1.05; color: var(--x-red-text, var(--text-primary)); }
+
     </style>
     <script>
 /* ======================================================================
@@ -1691,7 +1696,7 @@ const CONFIG = {
 
   /* ---------- Secciones de la página, en orden ---------- */
   sections: [
-    { id: "inicio", type: "hero", enabled: true,
+    { id: "inicio", type: "hero", enabled: true, brandBig: true,   // logo grande + nombre arriba del título
       eyebrow: "Horneado a diario · Berazategui", title: "El aroma a pan recién horneado",
       lede: "Pan y pastelería artesanal, hecha a mano todos los días.",
       sub: "Elegí por unidad o por docena, encargá tu torta o rosca y recibilo en tu casa o retiralo en el local.",
@@ -2111,7 +2116,9 @@ const CONFIG = {
           return (
             '<section class="x-hero"' + HP.sid(s) + HP.nav(s) + ' aria-labelledby="' + e(s.id) + '-t">' +
             '<div class="x-hero__copy">' +
-            (logo ? '<img class="x-hero__logo" src="' + e(logo) + '" alt="' + e(HP.site.brand.name || "") + '" />' : "") +
+            (s.brandBig
+              ? '<div class="x-hero__brand">' + (logo ? '<img class="x-hero__logo x-hero__logo--big" src="' + e(logo) + '" alt="" />' : "") + '<p class="x-hero__name">' + e(HP.site.brand.name || "") + "</p></div>"
+              : logo ? '<img class="x-hero__logo" src="' + e(logo) + '" alt="' + e(HP.site.brand.name || "") + '" />' : "") +
             (s.eyebrow ? '<p class="x-hero__eyebrow">' + e(s.eyebrow) + "</p>" : "") +
             '<h1 id="' + e(s.id) + '-t">' + e(s.title) + "</h1>" +
             (s.lede ? '<p class="x-hero__lede">' + e(s.lede) + "</p>" : "") +
